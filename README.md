@@ -94,6 +94,13 @@ To persist across sessions, add to `~/.copilot/config.json`:
 | `add_container` | Add a grouping boundary rectangle |
 | `add_tier_band` | Add a full-width horizontal tier band |
 | `add_text_label` | Add a floating text label |
+| `set_shape_style` | Set fill/line/rounding style (hex colors, weight, pattern) |
+| `set_text_style` | Set font (separate Latin/Asian channels), size, color, bold/italic/underline, alignment |
+| `set_connector_style` | Set connector line/arrow/label style |
+| `batch_style_shapes` | Apply shape+text styles to many shapes in one call |
+| `get_shape_style` | Read back a shape's full style as JSON (verify after styling) |
+| `get_shape_cells` / `set_shape_cells` | Generic ShapeSheet read/write escape hatch (universal cell names) |
+| `set_page_style` | Set page size and orientation |
 | `list_azure_services` | List all 206 available Azure service keys |
 | `list_stencil_masters` | List masters in a specific stencil |
 | `open_stencil` | Open an Azure stencil by name |
