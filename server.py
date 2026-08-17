@@ -389,6 +389,211 @@ def export_page(file_path: str) -> str:
     return f"Exported to: {path}"
 
 
+# ── Style & ShapeSheet API ─────────────────────────────────
+
+
+@mcp.tool()
+def set_shape_style(
+    shape_id: int,
+    fill_color: str | None = None,
+    fill_transparency: float | None = None,
+    line_color: str | None = None,
+    line_weight: float | None = None,
+    line_pattern: int | None = None,
+    rounding: float | None = None,
+) -> str:
+    """
+    Set fill/line/rounding style of a shape. Arguments left null keep the
+    current value.
+
+    Args:
+        shape_id: The shape's numeric ID.
+        fill_color: Fill color as hex RGB (e.g. "E8F1FA") or named Azure color.
+        fill_transparency: Fill transparency 0-100 (percent).
+        line_color: Border color as hex RGB or named Azure color.
+        line_weight: Border weight in points (e.g. 1.5).
+        line_pattern: 0 = no border, 1 = solid, 2 = dashed, 3-23 = other patterns.
+        rounding: Corner rounding in inches (0 = sharp corners).
+
+    Returns:
+        JSON with applied and skipped cells.
+    """
+    result = visio.set_shape_style(shape_id, fill_color, fill_transparency,
+                                   line_color, line_weight, line_pattern, rounding)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def set_text_style(
+    shape_id: int,
+    font_family: str | None = None,
+    asian_font_family: str | None = None,
+    font_size: float | None = None,
+    font_color: str | None = None,
+    bold: bool | None = None,
+    italic: bool | None = None,
+    underline: bool | None = None,
+    horizontal_align: str | None = None,
+    vertical_align: str | None = None,
+) -> str:
+    """
+    Set text style of a shape. Arguments left null keep the current value.
+    Latin and Asian fonts are controlled by separate channels; if only
+    font_family is given it applies to both. Font names are matched
+    case-insensitively and bilingually (e.g. "SimSun"/"宋体",
+    "Microsoft YaHei"/"微软雅黑"); unresolvable names are reported in
+    unresolved_fonts without failing the call.
+
+    Args:
+        shape_id: The shape's numeric ID.
+        font_family: Latin font name (also used for Asian if asian_font_family is null).
+        asian_font_family: Asian font name for CJK text.
+        font_size: Font size in points (e.g. 10.5).
+        font_color: Text color as hex RGB.
+        bold / italic / underline: true/false to set, null to keep.
+        horizontal_align: "left", "center", "right", or "justify".
+        vertical_align: "top", "middle", or "bottom".
+
+    Returns:
+        JSON with applied cells and unresolved_fonts.
+    """
+    result = visio.set_text_style(shape_id, font_family, asian_font_family,
+                                  font_size, font_color, bold, italic, underline,
+                                  horizontal_align, vertical_align)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def set_connector_style(
+    connector_id: int,
+    line_color: str | None = None,
+    line_weight: float | None = None,
+    line_pattern: int | None = None,
+    begin_arrow: int | None = None,
+    end_arrow: int | None = None,
+    arrow_size: int | None = None,
+    label_font_size: float | None = None,
+    label_font_color: str | None = None,
+    label_bold: bool | None = None,
+    label_italic: bool | None = None,
+) -> str:
+    """
+    Set line/arrow/label style of a connector. Arguments left null keep the
+    current value.
+
+    Args:
+        connector_id: The connector's numeric ID.
+        line_color: Line color as hex RGB or named Azure color.
+        line_weight: Line weight in points.
+        line_pattern: 0 = none, 1 = solid, 2 = dashed.
+        begin_arrow / end_arrow: Arrowhead code (0 = none, 4 = filled triangle).
+        arrow_size: Arrowhead size code (0-6, 2 = medium).
+        label_font_size / label_font_color / label_bold / label_italic:
+            Style of the connector's label text.
+
+    Returns:
+        JSON with applied and skipped cells.
+    """
+    result = visio.set_connector_style(connector_id, line_color, line_weight,
+                                       line_pattern, begin_arrow, end_arrow,
+                                       arrow_size, label_font_size,
+                                       label_font_color, label_bold, label_italic)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def batch_style_shapes(
+    shape_ids: list[int],
+    shape_style: dict | None = None,
+    text_style: dict | None = None,
+) -> str:
+    """
+    Apply shape and/or text styles to many shapes in one call.
+    Invalid shape IDs are reported per id and do not affect the others.
+
+    Args:
+        shape_ids: List of shape IDs.
+        shape_style: Optional dict of set_shape_style parameters
+            (fill_color, fill_transparency, line_color, line_weight,
+            line_pattern, rounding).
+        text_style: Optional dict of set_text_style parameters
+            (font_family, asian_font_family, font_size, font_color,
+            bold, italic, underline, horizontal_align, vertical_align).
+
+    Returns:
+        JSON with a per-id results array.
+    """
+    result = visio.batch_style_shapes(shape_ids, shape_style, text_style)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def get_shape_style(shape_id: int) -> str:
+    """
+    Read back the current style of a shape as structured JSON: fill, line,
+    text (latin/asian font names, size, color, bold/italic/underline,
+    alignment), and rounding. Use after styling to verify the result.
+
+    Args:
+        shape_id: The shape's numeric ID.
+    """
+    result = visio.get_shape_style(shape_id)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def get_shape_cells(shape_id: int, cells: list[str]) -> str:
+    """
+    Read arbitrary ShapeSheet cells of a shape by universal cell name
+    (e.g. "FillForegnd", "Char.Size", "TxtWidth"). Unknown cells are
+    reported per cell. Escape hatch for properties not covered by the
+    higher-level tools.
+
+    Args:
+        shape_id: The shape's numeric ID.
+        cells: List of universal ShapeSheet cell names.
+    """
+    result = visio.get_shape_cells(shape_id, cells)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def set_shape_cells(shape_id: int, cells: dict) -> str:
+    """
+    Write arbitrary ShapeSheet cells of a shape by universal cell name,
+    e.g. {"FillForegnd": "RGB(245,245,245)", "Char.Size": "10 pt"}.
+    Unknown cells are reported per cell and do not affect the others.
+    Escape hatch for properties not covered by the higher-level tools.
+
+    Args:
+        shape_id: The shape's numeric ID.
+        cells: Dict of universal cell name -> formula.
+    """
+    result = visio.set_shape_cells(shape_id, cells)
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
+def set_page_style(
+    width: float | None = None,
+    height: float | None = None,
+    orientation: str | None = None,
+) -> str:
+    """
+    Set the active page size and/or orientation.
+
+    Args:
+        width: Page width in inches (null = keep current).
+        height: Page height in inches (null = keep current).
+        orientation: "landscape" or "portrait"; swaps width/height if needed.
+
+    Returns:
+        JSON with the resulting page dimensions and orientation.
+    """
+    result = visio.set_page_style(width, height, orientation)
+    return json.dumps(result, indent=2)
+
+
 # ── Entry Point ──────────────────────────────────────────────
 
 if __name__ == "__main__":

@@ -916,6 +916,354 @@ class VisioClient:
         page.Export(abs_path)
         return abs_path
 
+    # ── Style & ShapeSheet API ─────────────────────────────
+    # All cell access below uses universal names (CellsU/FormulaU/
+    # CellExistsU) so it works on any localized Visio install.
+
+    def _get_shape_by_id(self, shape_id: int):
+        """Return the shape with the given ID on the active page."""
+        page = self.active_page
+        if not page:
+            raise RuntimeError("No active page.")
+        for i in range(1, page.Shapes.Count + 1):
+            s = page.Shapes.Item(i)
+            if s.ID == shape_id:
+                return s
+        raise ValueError(f"Shape ID {shape_id} not found on the active page.")
+
+    def _resolve_font_id(self, name: str) -> int | None:
+        """Resolve a font name to a Visio font ID.
+
+        Exact (case-insensitive) match first so 'Arial' never resolves to
+        'Arial Narrow'; substring fallback covers bilingual font names such
+        as 'SimSun'/'宋体' or 'Microsoft YaHei'/'微软雅黑'.
+        """
+        doc = self.active_doc
+        if not doc:
+            raise RuntimeError("No active document.")
+        fonts = doc.Fonts
+        for i in range(1, fonts.Count + 1):
+            if fonts.Item(i).Name.lower() == name.lower():
+                return fonts.Item(i).ID
+        for i in range(1, fonts.Count + 1):
+            if name.lower() in fonts.Item(i).Name.lower():
+                return fonts.Item(i).ID
+        return None
+
+    @staticmethod
+    def _put_cell(shape, applied: dict, skipped: dict, cell: str, formula: str):
+        try:
+            shape.CellsU(cell).FormulaU = formula
+            applied[cell] = formula
+        except Exception as e:
+            skipped[cell] = str(e)
+
+    _HORZ_ALIGN = {"left": 0, "center": 1, "right": 2, "justify": 3}
+    _VERT_ALIGN = {"top": 0, "middle": 1, "bottom": 2}
+
+    def set_shape_style(
+        self,
+        shape_id: int,
+        fill_color: str | None = None,
+        fill_transparency: float | None = None,
+        line_color: str | None = None,
+        line_weight: float | None = None,
+        line_pattern: int | None = None,
+        rounding: float | None = None,
+    ) -> dict:
+        """Apply fill/line/rounding styling to a shape via ShapeSheet cells."""
+        shape = self._get_shape_by_id(shape_id)
+        applied, skipped = {}, {}
+        if fill_color is not None:
+            r, g, b = self._parse_color(fill_color)
+            self._put_cell(shape, applied, skipped, "FillForegnd", f"RGB({r},{g},{b})")
+        if fill_transparency is not None:
+            self._put_cell(shape, applied, skipped, "FillForegndTrans", f"{fill_transparency}%")
+        if line_color is not None:
+            r, g, b = self._parse_color(line_color)
+            self._put_cell(shape, applied, skipped, "LineColor", f"RGB({r},{g},{b})")
+        if line_weight is not None:
+            self._put_cell(shape, applied, skipped, "LineWeight", f"{line_weight} pt")
+        if line_pattern is not None:
+            self._put_cell(shape, applied, skipped, "LinePattern", str(int(line_pattern)))
+        if rounding is not None:
+            self._put_cell(shape, applied, skipped, "Rounding", f"{rounding} in")
+        return {"shape_id": shape_id, "applied": applied, "skipped": skipped}
+
+    def set_text_style(
+        self,
+        shape_id: int,
+        font_family: str | None = None,
+        asian_font_family: str | None = None,
+        font_size: float | None = None,
+        font_color: str | None = None,
+        bold: bool | None = None,
+        italic: bool | None = None,
+        underline: bool | None = None,
+        horizontal_align: str | None = None,
+        vertical_align: str | None = None,
+    ) -> dict:
+        """Apply text styling. Latin font -> Char.Font, Asian font -> Char.AsianFont.
+        If only font_family is given it is applied to both channels.
+        Unresolvable font names are reported, never fatal."""
+        shape = self._get_shape_by_id(shape_id)
+        applied, skipped, unresolved = {}, {}, []
+
+        for cell, fname in (("Char.Font", font_family),
+                            ("Char.AsianFont", asian_font_family or font_family)):
+            if fname is None:
+                continue
+            fid = self._resolve_font_id(fname)
+            if fid is None:
+                if fname not in unresolved:
+                    unresolved.append(fname)
+            else:
+                self._put_cell(shape, applied, skipped, cell, str(fid))
+
+        if font_size is not None:
+            self._put_cell(shape, applied, skipped, "Char.Size", f"{font_size} pt")
+        if font_color is not None:
+            r, g, b = self._parse_color(font_color)
+            self._put_cell(shape, applied, skipped, "Char.Color", f"RGB({r},{g},{b})")
+        if bold is not None or italic is not None or underline is not None:
+            try:
+                mask = int(shape.CellsU("Char.Style").ResultIU)
+            except Exception:
+                mask = 0
+            for flag, bit in ((bold, 1), (italic, 2), (underline, 4)):
+                if flag is None:
+                    continue
+                mask = (mask | bit) if flag else (mask & ~bit)
+            self._put_cell(shape, applied, skipped, "Char.Style", str(mask))
+        if horizontal_align is not None:
+            if horizontal_align.lower() not in self._HORZ_ALIGN:
+                raise ValueError(f"horizontal_align must be one of {list(self._HORZ_ALIGN)}")
+            self._put_cell(shape, applied, skipped, "Para.HorzAlign",
+                           str(self._HORZ_ALIGN[horizontal_align.lower()]))
+        if vertical_align is not None:
+            if vertical_align.lower() not in self._VERT_ALIGN:
+                raise ValueError(f"vertical_align must be one of {list(self._VERT_ALIGN)}")
+            self._put_cell(shape, applied, skipped, "VerticalAlign",
+                           str(self._VERT_ALIGN[vertical_align.lower()]))
+        return {"shape_id": shape_id, "applied": applied, "skipped": skipped,
+                "unresolved_fonts": unresolved}
+
+    def set_connector_style(
+        self,
+        connector_id: int,
+        line_color: str | None = None,
+        line_weight: float | None = None,
+        line_pattern: int | None = None,
+        begin_arrow: int | None = None,
+        end_arrow: int | None = None,
+        arrow_size: int | None = None,
+        label_font_size: float | None = None,
+        label_font_color: str | None = None,
+        label_bold: bool | None = None,
+        label_italic: bool | None = None,
+    ) -> dict:
+        """Apply line/arrow/label styling to a connector."""
+        shape = self._get_shape_by_id(connector_id)
+        applied, skipped = {}, {}
+        if line_color is not None:
+            r, g, b = self._parse_color(line_color)
+            self._put_cell(shape, applied, skipped, "LineColor", f"RGB({r},{g},{b})")
+        if line_weight is not None:
+            self._put_cell(shape, applied, skipped, "LineWeight", f"{line_weight} pt")
+        if line_pattern is not None:
+            self._put_cell(shape, applied, skipped, "LinePattern", str(int(line_pattern)))
+        if begin_arrow is not None:
+            self._put_cell(shape, applied, skipped, "BeginArrow", str(int(begin_arrow)))
+        if end_arrow is not None:
+            self._put_cell(shape, applied, skipped, "EndArrow", str(int(end_arrow)))
+        if arrow_size is not None:
+            self._put_cell(shape, applied, skipped, "BeginArrowSize", str(int(arrow_size)))
+            self._put_cell(shape, applied, skipped, "EndArrowSize", str(int(arrow_size)))
+        if label_font_size is not None:
+            self._put_cell(shape, applied, skipped, "Char.Size", f"{label_font_size} pt")
+        if label_font_color is not None:
+            r, g, b = self._parse_color(label_font_color)
+            self._put_cell(shape, applied, skipped, "Char.Color", f"RGB({r},{g},{b})")
+        if label_bold is not None or label_italic is not None:
+            try:
+                mask = int(shape.CellsU("Char.Style").ResultIU)
+            except Exception:
+                mask = 0
+            for flag, bit in ((label_bold, 1), (label_italic, 2)):
+                if flag is None:
+                    continue
+                mask = (mask | bit) if flag else (mask & ~bit)
+            self._put_cell(shape, applied, skipped, "Char.Style", str(mask))
+        return {"connector_id": connector_id, "applied": applied, "skipped": skipped}
+
+    def batch_style_shapes(
+        self,
+        shape_ids: list[int],
+        shape_style: dict | None = None,
+        text_style: dict | None = None,
+    ) -> dict:
+        """Apply shape_style/text_style to many shapes. Per-id errors are
+        collected and reported; remaining ids still succeed."""
+        results = []
+        for sid in shape_ids:
+            try:
+                entry = {"shape_id": sid, "ok": True}
+                if shape_style:
+                    entry["shape_style"] = self.set_shape_style(sid, **shape_style)
+                if text_style:
+                    entry["text_style"] = self.set_text_style(sid, **text_style)
+                results.append(entry)
+            except Exception as e:
+                results.append({"shape_id": sid, "ok": False, "error": str(e)})
+        return {"results": results}
+
+    @staticmethod
+    def _cell_to_hex(value: str | None) -> str | None:
+        """Convert 'RGB(232,241,250)' to 'E8F1FA'; pass through otherwise."""
+        if not value:
+            return None
+        v = value.strip()
+        if v.upper().startswith("RGB(") and v.endswith(")"):
+            parts = v[4:-1].split(",")
+            if len(parts) == 3:
+                try:
+                    return "".join(f"{int(p.strip()):02X}" for p in parts)
+                except ValueError:
+                    return value
+        return value
+
+    def get_shape_style(self, shape_id: int) -> dict:
+        """Read back the current style of a shape as structured JSON."""
+        shape = self._get_shape_by_id(shape_id)
+        doc = self.active_doc
+
+        def fstr(cell):
+            try:
+                return shape.CellsU(cell).ResultStrU(0)
+            except Exception:
+                return None
+
+        def fnum(cell):
+            try:
+                return float(shape.CellsU(cell).ResultIU)
+            except Exception:
+                return None
+
+        def font_name(cell):
+            fid = fnum(cell)
+            if fid is None:
+                return None
+            try:
+                return doc.Fonts.Item(int(fid)).Name
+            except Exception:
+                return None
+
+        style_mask = fnum("Char.Style") or 0
+        halign = fnum("Para.HorzAlign")
+        valign = fnum("VerticalAlign")
+        horz_names = {v: k for k, v in self._HORZ_ALIGN.items()}
+        vert_names = {v: k for k, v in self._VERT_ALIGN.items()}
+        try:
+            is_connector = bool(shape.OneD)
+        except Exception:
+            is_connector = False
+
+        return {
+            "shape_id": shape_id,
+            "name": shape.Name,
+            "is_connector": is_connector,
+            "fill": {
+                "color": self._cell_to_hex(fstr("FillForegnd")),
+                "transparency": fnum("FillForegndTrans"),
+            },
+            "line": {
+                "color": self._cell_to_hex(fstr("LineColor")),
+                "weight": fstr("LineWeight"),
+                "pattern": fnum("LinePattern"),
+            },
+            "text": {
+                "font": font_name("Char.Font"),
+                "asian_font": font_name("Char.AsianFont"),
+                "size_pt": fnum("Char.Size") * 72 if fnum("Char.Size") else None,
+                "color": self._cell_to_hex(fstr("Char.Color")),
+                "bold": bool(int(style_mask) & 1),
+                "italic": bool(int(style_mask) & 2),
+                "underline": bool(int(style_mask) & 4),
+                "horizontal_align": horz_names.get(int(halign)) if halign is not None else None,
+                "vertical_align": vert_names.get(int(valign)) if valign is not None else None,
+            },
+            "rounding_in": fnum("Rounding"),
+        }
+
+    def get_shape_cells(self, shape_id: int, cells: list[str]) -> dict:
+        """Read arbitrary ShapeSheet cells by universal name.
+
+        Note: CellExistsU returns false for lazily-materialized cells such
+        as TxtWidth until they carry a local formula, so validity is probed
+        by accessing CellsU(name) itself — invalid names raise."""
+        shape = self._get_shape_by_id(shape_id)
+        out = {}
+        for name in cells:
+            try:
+                c = shape.CellsU(name)  # invalid names raise here
+            except Exception:
+                out[name] = {"error": "unknown cell"}
+                continue
+            try:
+                out[name] = {"formula": c.FormulaU, "result": c.ResultStrU(0)}
+            except Exception as e:
+                out[name] = {"error": str(e)}
+        return {"shape_id": shape_id, "cells": out}
+
+    def set_shape_cells(self, shape_id: int, cells: dict) -> dict:
+        """Write arbitrary ShapeSheet cells by universal name.
+        See get_shape_cells for why validity is probed via CellsU."""
+        shape = self._get_shape_by_id(shape_id)
+        out = {}
+        for name, formula in cells.items():
+            try:
+                c = shape.CellsU(name)
+            except Exception:
+                out[name] = {"error": "unknown cell"}
+                continue
+            try:
+                c.FormulaU = str(formula)
+                out[name] = {"ok": True}
+            except Exception as e:
+                out[name] = {"error": str(e)}
+        return {"shape_id": shape_id, "cells": out}
+
+    def set_page_style(
+        self,
+        width: float | None = None,
+        height: float | None = None,
+        orientation: str | None = None,
+    ) -> dict:
+        """Set active page size (inches) and/or orientation."""
+        page = self.active_page
+        if not page:
+            raise RuntimeError("No active page.")
+        ps = page.PageSheet
+        w = width if width is not None else ps.CellsU("PageWidth").ResultIU
+        h = height if height is not None else ps.CellsU("PageHeight").ResultIU
+        if orientation:
+            o = orientation.lower()
+            if o not in ("landscape", "portrait"):
+                raise ValueError("orientation must be 'landscape' or 'portrait'")
+            if o == "landscape" and w < h:
+                w, h = h, w
+            elif o == "portrait" and w > h:
+                w, h = h, w
+            ps.CellsU("PrintPageOrientation").FormulaU = "2" if o == "landscape" else "1"
+        ps.CellsU("PageWidth").FormulaU = f"{w} in"
+        ps.CellsU("PageHeight").FormulaU = f"{h} in"
+        return {
+            "page": page.Name,
+            "width_in": w,
+            "height_in": h,
+            "orientation": "landscape" if w >= h else "portrait",
+        }
+
     # ── Cleanup ──────────────────────────────────────────────
 
     def quit(self):
